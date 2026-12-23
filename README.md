@@ -10,6 +10,7 @@ This ESPHome integration enables reading detailed heat consumption data from Eng
 
 - 📊 **Sensor Readings**
   - Energy consumption (kWh)
+  - Cooling energy (kWh) for combined heat/cooling meters, see [Combined heat/cooling meters](#6-combined-heatcooling-meters-optional)
   - Flow rate (m³/h)
   - Volume (m³)
   - Power (W)
@@ -105,10 +106,12 @@ esphome-sensostar/
 ├── sensostar_red.yaml          # Device file: ESP32-C6 / WiFi  (red PCB)
 ├── sensostar_white_WLAN.yaml    # Device file: ESP32-C6 / WiFi  (white PCB)
 ├── sensostar_white_LAN.yaml     # Device file: ESP32-C6 / Wired LAN via W5500 (white PCB)
+├── sensostar_white_LAN_WLAN.yaml # Device file: ESP32-C6 / Wired LAN (W5500) + WiFi fallback (white PCB)
 └── packages/
     ├── sensostar_base.yaml     # Shared: sensors, MQTT, scripts, LED outputs
     ├── sensostar_wifi.yaml     # Connectivity: WiFi + AP-mode blink
-    └── sensostar_eth.yaml      # Connectivity: W5500 Ethernet
+    ├── sensostar_eth.yaml      # Connectivity: W5500 Ethernet
+    └── sensostar_eth_wifi.yaml # Connectivity: W5500 Ethernet + WiFi fallback
 ```
 
 Each device file defines board-specific substitutions (chip, pin mapping) and then includes two packages:
@@ -116,7 +119,7 @@ Each device file defines board-specific substitutions (chip, pin mapping) and th
 ```yaml
 packages:
   base:         !include packages/sensostar_base.yaml
-  connectivity: !include packages/sensostar_wifi.yaml   # or sensostar_eth.yaml
+  connectivity: !include packages/sensostar_wifi.yaml   # or sensostar_eth.yaml / sensostar_eth_wifi.yaml
 ```
 
 ### Hardware Variants
@@ -127,8 +130,19 @@ packages:
 | `sensostar_red.yaml` | Red | ESP32-C6 | WiFi |
 | `sensostar_white_WLAN.yaml` | White | ESP32-C6 | WiFi |
 | `sensostar_white_LAN.yaml` | White | ESP32-C6 | Wired LAN (W5500) |
+| `sensostar_white_LAN_WLAN.yaml` | White | ESP32-C6 | Wired LAN (W5500) + WiFi fallback |
 
-> The white PCB is available in two variants: use `sensostar_white_WLAN.yaml` for the WiFi-only version and `sensostar_white_LAN.yaml` for the wired Ethernet expansion board (W5500 via FFC adapter).
+> The white PCB is available in three variants: use `sensostar_white_WLAN.yaml` for the WiFi-only version, `sensostar_white_LAN.yaml` for the wired Ethernet expansion board (W5500 via FFC adapter), and `sensostar_white_LAN_WLAN.yaml` for the Ethernet expansion board with automatic WiFi fallback (requires ESPHome 2026.8.0 or newer).
+
+### Link LED (green) — `sensostar_white_LAN_WLAN.yaml`
+
+| LED pattern | Meaning |
+|-------------|---------|
+| Steady on | Wired LAN connected (preferred interface) |
+| Slow blink (1 s on / 1 s off) | LAN cable or W5500 module disconnected, WiFi fallback active |
+| Short flash (0.2 s on / 1 s off) | No connection (neither LAN nor WiFi) |
+
+> **Note:** A blinking LED does not necessarily mean the device is offline. If WiFi is configured, the device stays reachable via WiFi while LAN is down. Watch the blink rhythm: a slow, even blink means WiFi fallback; a short flash means no connection at all. The **SensoStar Active Network** diagnostic sensor shows the active interface (`LAN`, `WLAN` or `getrennt`).
 
 ---
 
@@ -256,20 +270,7 @@ external_components:
     components: [ SensoStar_MBus ]
 ```
 
-### 3. Create a `secrets.yaml` file
-
-Place a `secrets.yaml` file in the same directory as the device YAML files:
-
-```yaml
-# secrets.yaml
-wifi_ssid: "YourSSID"
-wifi_password: "YourPassword"
-api_encryption_key: "YourAPIKey"  # Generate with: openssl rand -base64 32
-```
-
-[Generate an API key online](https://www.cryptool.org/en/cto/openssl/)
-
-### 4. Flash the firmware
+### 3. Flash the firmware
 
 Choose the file matching your hardware:
 
@@ -293,18 +294,125 @@ esphome run sensostar_white_WLAN.yaml
 esphome run sensostar_white_LAN.yaml
 ```
 
-### 5. First-boot fallback (WiFi variants)
+**White PCB — Wired LAN (W5500) + WiFi fallback**
+```bash
+esphome run sensostar_white_LAN_WLAN.yaml
+```
 
-If no WiFi credentials are stored, the device opens an access point named **Sensostar**. Connect to it and enter your SSID and password via the captive portal. The AP-mode LED blinks rapidly until a connection is established.
+#### Firmware git version
 
-### 6. Configure MQTT (optional)
+The **Firmware Git Version Tag** sensor shows the value of the `git_version` substitution (default: `unknown`). Pass it at build time to embed the current repository version:
+
+```bash
+# bash
+esphome -s git_version "$(git describe --tags --always --dirty)" run sensostar_white_LAN_WLAN.yaml
+```
+
+```powershell
+# PowerShell
+esphome -s git_version (git describe --tags --always --dirty) run sensostar_white_LAN_WLAN.yaml
+```
+
+Use `run` or `compile` here: `upload` only flashes an existing binary and does not rebuild it.
+
+#### Prebuilt firmware (GitHub Releases)
+
+Every [release](https://github.com/STB3/esphome-sensostar/releases) contains two binaries per hardware variant, built by GitHub Actions with `git_version` set to the release tag:
+
+| File | Use |
+|------|-----|
+| `<variant>-<tag>.factory.bin` | First flash over USB (includes bootloader and partition table), e.g. with [ESPHome Web](https://web.esphome.io) or `esptool --port COM12 write_flash 0x0 <file>` |
+| `<variant>-<tag>.ota.bin` | Update over the air via the device web UI or Home Assistant |
+
+`<variant>` is the name of the matching YAML file, e.g. `sensostar_white_LAN_WLAN-v3.1.0.factory.bin`.
+
+**Creating a release (maintainers):** push a tag starting with `v`, or create a new release with a new `v…` tag in the GitHub UI:
+
+```bash
+git tag v3.1.0
+git push origin v3.1.0
+```
+
+The workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) builds all five variants in parallel and attaches the binaries to the release (it creates the release if it does not exist yet). Running it manually from the *Actions* tab only builds and stores the binaries as workflow artifacts. Note: `SensoStar_MBus` is fetched from `main` at build time (`ref: main`), so a release contains the component as it was on `main` when the build ran.
+
+### 4. Connect to WiFi (captive portal)
+
+No `secrets.yaml` is needed: the firmware contains no WiFi credentials. On first boot (or whenever no known network is reachable) the device opens an access point named **Sensostar**. Connect to it and enter your SSID and password via the captive portal. The credentials are stored on the device. The AP-mode LED blinks rapidly until a connection is established.
+
+The wired LAN variant (`sensostar_white_LAN.yaml`) needs no WiFi setup at all. The LAN + WiFi variant works over LAN right away and additionally opens the access point as long as no WiFi network is configured or reachable (optional WiFi fallback).
+
+### 5. Configure MQTT (optional)
 
 MQTT is disabled by default. After the device appears in Home Assistant or the web interface, set the broker parameters under **Controls**:
 
-1. Enter **MQTT address**, **MQTT port** (default: 1883), **MQTT username**, **MQTT password**
+1. Enter **MQTT address**, **MQTT port** (default: 1883), **MQTT username**, **MQTT password** (the password can only be set in the web interface, see below)
 2. Enable the **MQTT Enabled** switch
 
 All settings are stored in NVS and survive reboots.
+
+> **Note:** During the first minute after boot and after every MQTT (re)connect, the firmware ignores attempts to **clear** the address, port and username (see *Troubleshooting* below). Entering a new, non-empty value always works. To clear a field on purpose, wait one minute and try again.
+
+#### MQTT password
+
+The MQTT password can only be set in the device's web interface. It is not sent to Home Assistant or the MQTT broker, and it is not written to the log. The web interface shows `********` instead of the stored password.
+
+**Updating from v2.2.0-beta.1 or older:** these versions published the password in plain text as a retained MQTT message and logged it when it was changed. The stored password is kept during the update, but the old copies must be removed by hand:
+
+1. After the update, delete the retained topics on the broker (`<device>` is the device name, e.g. `sensostar-v2-a1b2c3`), for example with an MQTT client:
+   ```bash
+   mosquitto_pub -h <broker> -u <user> -P <password> -r -n -t "<device>/text/4__mqtt_password/state"
+   mosquitto_pub -h <broker> -u <user> -P <password> -r -n -t "homeassistant/text/<device>/4__mqtt_password/config"
+   ```
+2. Change the MQTT password on the broker, then enter the new one in the web interface. The old password may still be in the Home Assistant database, backups and logs.
+
+#### Troubleshooting: MQTT settings lost after a reboot
+
+Some users reported that the MQTT address, port, username or password were empty or wrong after the device restarted. The MQTT address, port and username are exposed as MQTT entities themselves, so anything that publishes to their command topics overwrites the values stored in NVS.
+
+The cause is the broker writing old states back to the device when it reconnects. With the **ioBroker MQTT adapter** (server mode) both of these options must be **unticked**:
+
+- *Server settings* → **Publish states on subscribe** (German UI: *States bei subscribe publizieren*)
+- *MQTT settings* → **Publish own states on connect** (German UI: *Eigene States beim Verbinden publizieren*)
+
+Otherwise ioBroker sends its own copy of the device's states, including the MQTT settings, back to the device every time it reconnects.
+
+As an additional safeguard, the firmware ignores **empty** values for MQTT address, port and username during the first 60 seconds after each MQTT (re)connect (and after boot). The device then reports its stored value back, so the broker's copy is corrected as well. Non-empty values are still accepted at any time. To clear a field on purpose, wait one minute after a (re)connect. The window can be changed with the substitution `mqtt_empty_lock_ms` in `packages/sensostar_base.yaml`. This does not protect against a broker sending *wrong non-empty* values, so the ioBroker settings above are still recommended.
+
+> **Note:** Without a Home Assistant API connection, ESPHome restarts the device every 10 hours (`api: reboot_timeout: 600min` in `packages/sensostar_base.yaml`). This is expected and, with the broker configured as above, has no negative effect on MQTT operation.
+
+Credit: solution reported by *nuelle* and confirmed by *Sesamstrasse* in the [Home Assistant community thread](https://community.home-assistant.io/t/engelmann-sensostar-heat-meter-integration-with-esphome/923774/98).
+
+#### Updating from v2.2.0-beta.1 or earlier with MQTT and Home Assistant
+
+The MQTT `unique_id` of each entity now contains the MAC address of the module, so several modules can be used with the same Home Assistant. Before, all modules sent the same IDs, and Home Assistant only accepted the entities of the first one.
+
+Home Assistant treats the new IDs as new entities. If the module was already connected via MQTT, the entities would appear again with the suffix `_2` after the next Home Assistant restart, and the old ones would become unavailable. To keep the entity names:
+
+1. Update the firmware
+2. Before restarting Home Assistant, delete the device under **Settings → Devices & services → MQTT**
+3. Restart the module (e.g. with **Reboot** in its web interface)
+
+The entities are then created again with their default names. Names, areas and other settings changed by hand must be set again.
+
+This only concerns modules connected to Home Assistant via MQTT. The native ESPHome integration and the MQTT topics (e.g. for ioBroker) are unchanged.
+
+### 6. Combined heat/cooling meters (optional)
+
+Combined heat/cooling meters count heat and cooling separately. Heat energy is shown as **SensoStar Energy**, cooling energy as **SensoStar Cooling Energy**.
+
+The cooling sensor is disabled by default in Home Assistant, because heat-only meters do not send this value. To enable it:
+
+1. Open the device in Home Assistant and select the link showing the number of disabled entities (e.g. *+1 disabled entity*)
+2. Select **SensoStar Cooling Energy** and open its **Settings** (top right)
+3. Turn on **Enabled** and select **Update**
+
+The entity appears after a short delay. No firmware change is needed.
+
+> **Web interface of the device:** The cooling sensor is hidden there as well. Click the **Show All** button to display it. The button is easy to miss: it is at the very bottom of the entity list, just above the OTA update section. The sensor is hidden again when the page is reloaded.
+
+When MQTT is used without Home Assistant (e.g. with ioBroker), the value is always published if the meter sends it.
+
+To have the sensor enabled in Home Assistant and visible in the web interface from the start, remove `disabled_by_default: true` from `cooling_energy` in `packages/sensostar_base.yaml` before the device is added to Home Assistant.
 
 ---
 
@@ -316,26 +424,24 @@ All settings are stored in NVS and survive reboots.
 | `packages/sensostar_base.yaml` | Shared base: sensors, MQTT, scripts, LED outputs |
 | `packages/sensostar_wifi.yaml` | WiFi connectivity module |
 | `packages/sensostar_eth.yaml` | Wired LAN (W5500) connectivity module |
+| `packages/sensostar_eth_wifi.yaml` | Wired LAN (W5500) + WiFi fallback connectivity module |
 | `sensostar_black.yaml` | Device file: Black PCB, ESP32-S3, WiFi |
 | `sensostar_red.yaml` | Device file: Red PCB, ESP32-C6, WiFi |
 | `sensostar_white_WLAN.yaml` | Device file: white PCB, ESP32-C6, WiFi |
 | `sensostar_white_LAN.yaml` | Device file: white PCB, ESP32-C6, Wired LAN |
+| `sensostar_white_LAN_WLAN.yaml` | Device file: white PCB, ESP32-C6, Wired LAN + WiFi fallback |
 
 ---
 
 ## 🔐 Security Note
 
-This repository **does not** contain any private configurations. Be sure to:
+This repository **does not** contain any private configuration, and the firmware needs none at build time:
 
-- Use `secrets.yaml` to keep credentials out of your main config
-- Add a `.gitignore` to exclude secrets from being committed
+- WiFi credentials are entered via the captive portal (AP **Sensostar**) and stored on the device
+- MQTT broker settings are entered via the web interface or Home Assistant (password: web interface only) and stored in NVS
+- The MQTT password is not published via MQTT or the Home Assistant API and is not logged
 
-```ini
-# .gitignore
-secrets.yaml
-*.key
-*.pem
-```
+No `secrets.yaml` is required to build or flash the firmware.
 
 ---
 

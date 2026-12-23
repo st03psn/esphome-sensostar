@@ -32,7 +32,7 @@ from . import SensoStarComponent, CONF_SENSOSTAR_ID
 CONF_TEMPERATURE_FLOW = "temperature_flow"
 CONF_TEMPERATURE_RETURN = "temperature_return"
 CONF_TEMPERATURE_DIFF = "temperature_diff"
-CONF_CALCULATED_POWER = "calculated_power"
+CONF_COOLING_ENERGY = "cooling_energy"
 CONF_TEMPERATURE_FLOW_ESTIMATED = "temperature_flow_estimated"
 CONF_TEMPERATURE_RETURN_ESTIMATED = "temperature_return_estimated"
 CONF_MAX_POWER = "max_power"
@@ -46,13 +46,13 @@ CONF_OPERATING_DAYS = "operating_days"
 
 TYPES = [
     CONF_ENERGY,
+    CONF_COOLING_ENERGY,
     CONF_VOLUME,
     CONF_POWER,
     CONF_FLOW,
     CONF_TEMPERATURE_FLOW,
     CONF_TEMPERATURE_RETURN,
     CONF_TEMPERATURE_DIFF,
-    CONF_CALCULATED_POWER,
     CONF_TEMPERATURE_FLOW_ESTIMATED,
     CONF_TEMPERATURE_RETURN_ESTIMATED,
     CONF_MAX_POWER,
@@ -82,6 +82,13 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ENERGY): sensor.sensor_schema(
                 unit_of_measurement=UNIT_KILOWATT_HOURS,
                 icon=ICON_POWER,
+                accuracy_decimals=0,
+                device_class=DEVICE_CLASS_ENERGY,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+            ),
+            cv.Optional(CONF_COOLING_ENERGY): sensor.sensor_schema(
+                unit_of_measurement=UNIT_KILOWATT_HOURS,
+                icon="mdi:snowflake",
                 accuracy_decimals=0,
                 device_class=DEVICE_CLASS_ENERGY,
                 state_class=STATE_CLASS_TOTAL_INCREASING,
@@ -124,13 +131,6 @@ CONFIG_SCHEMA = cv.All(
                 icon=ICON_THERMOMETER,
                 accuracy_decimals=2,
                 device_class=DEVICE_CLASS_TEMPERATURE,
-                state_class=STATE_CLASS_MEASUREMENT,
-            ),
-            cv.Optional(CONF_CALCULATED_POWER): sensor.sensor_schema(
-                unit_of_measurement=UNIT_WATT,
-                icon=ICON_POWER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_POWER,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
             cv.Optional(CONF_TEMPERATURE_FLOW_ESTIMATED): _temp(2),

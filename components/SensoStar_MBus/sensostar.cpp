@@ -168,6 +168,8 @@ void SensoStarComponent::publish_nans_(){
 #ifdef USE_SENSOR
     if (this->energy_sensor_)
         this->energy_sensor_->publish_state(NAN);
+    if (this->cooling_energy_sensor_)
+        this->cooling_energy_sensor_->publish_state(NAN);
     if (this->volume_sensor_)
         this->volume_sensor_->publish_state(NAN);
     if (this->power_sensor_)
@@ -180,8 +182,6 @@ void SensoStarComponent::publish_nans_(){
         this->temperature_return_sensor_->publish_state(NAN);
     if (this->temperature_diff_sensor_)
         this->temperature_diff_sensor_->publish_state(NAN);
-    if (this->calculated_power_sensor_)
-        this->calculated_power_sensor_->publish_state(NAN);
 #endif
 }
 
@@ -309,10 +309,8 @@ void SensoStarComponent::loop() {
                     ESP_LOGW(TAG, "Unknown frame");
                 }
                 else {
-                    // Store values for calculated_power
-                    double flow = -127;
+                    // Raw values for the sub-degree temperature estimate
                     double tdiff = -127;
-                    // Raw flow/return temperature for the sub-degree estimate
                     double flow_t = NAN, return_t = NAN;
                     int8_t flow_t_exp = 0, return_t_exp = 0;
                     // Decode
@@ -364,21 +362,28 @@ void SensoStarComponent::loop() {
                         uint8_t dif = this->data_[i_DIF];
                         uint8_t f = ( dif&0x30 ) >> 4; // Function: 0 instantaneous, 1 maximum, 2 minimum, 3 error
                         uint8_t storage = ( dif&0x40 ) >> 6; // Storage number LSB: 0 current, 1 due date
-                        bool has_dife = ( dif&0x80 ) == 0x80; // tariff/storage extensions: not a plain current value
-                        bool cur = f == 0x00 && storage == 0 && !has_dife;
-                        bool is_max = f == 0x01 && storage == 0 && !has_dife;
-                        bool due = f == 0x00 && storage == 1 && !has_dife;
+                        // DIFE (optional): storage number, tariff, subunit. Only the tariff is evaluated;
+                        // records with a higher storage number or a subunit (pulse input) are not used.
+                        uint8_t dife = ( dif&0x80 ) ? this->data_[i_DIF + 1] : 0x00;
+                        uint8_t tariff = ( dife&0x30 ) >> 4;
+                        bool plain = ( dife&0xCF ) == 0;
+                        bool cur = f == 0x00 && storage == 0 && plain && tariff == 0;
+                        bool cooling = f == 0x00 && storage == 0 && plain && tariff == 1; // cooling energy of combined meters
+                        bool is_max = f == 0x01 && storage == 0 && plain && tariff == 0;
+                        bool due = f == 0x00 && storage == 1 && plain && tariff == 0;
                         // VIF
                         uint8_t vif = this->data_[i_VIF] & 0x7f;
                         bool vif_ext = this->data_[i_VIF] == 0xfd || this->data_[i_VIF] == 0xfb;
                         if (vif_ext && !(this->data_[i_VIF] == 0xfd && this->data_[i_VIF+1] == 0x17)) {
                             // other extended VIFs (e.g. FD 0C version) are not used
                         }
-                        else if ( (vif&0x78) == 0x00 && !vif_ext && (cur || due) ){ // Energy (Wh)
+                        else if ( (vif&0x78) == 0x00 && !vif_ext && (cur || cooling || due) ){ // Energy (Wh)
 #ifdef USE_SENSOR
                             double kwh = convert_value(result, (vif&0x07) - 3) / 1000;
                             if (cur && this->energy_sensor_)
                                 this->energy_sensor_->publish_state(kwh);
+                            if (cooling && this->cooling_energy_sensor_)
+                                this->cooling_energy_sensor_->publish_state(kwh);
                             if (due && this->due_date_energy_sensor_)
                                 this->due_date_energy_sensor_->publish_state(kwh);
 #endif
@@ -405,9 +410,8 @@ void SensoStarComponent::loop() {
 #ifdef USE_SENSOR
                             double v = convert_value(result, (vif&0x07) - 6);
                             if (cur) {
-                                flow = v;
                                 if (this->flow_sensor_)
-                                    this->flow_sensor_->publish_state(flow);
+                                    this->flow_sensor_->publish_state(v);
                             }
                             if (is_max && this->max_flow_sensor_)
                                 this->max_flow_sensor_->publish_state(v);
@@ -554,14 +558,6 @@ void SensoStarComponent::loop() {
                     
 #ifdef USE_SENSOR
                     this->publish_estimated_temperatures_(flow_t, flow_t_exp, return_t, return_t_exp, tdiff);
-                    if (this->calculated_power_sensor_ && (tdiff != -127 || flow != -127)) {
-                        if (tdiff == -127 || flow == -127)
-                            this->calculated_power_sensor_->publish_state(NAN);
-                        else if (flow > 0)
-                            this->calculated_power_sensor_->publish_state(flow / 3.6 * 4193 * tdiff);
-                        else
-                            this->calculated_power_sensor_->publish_state(0);
-                    }
 #endif
                     // Follow every normal readout with one single-item request (round robin)
                     if (!is_extra && !this->extra_ids_.empty())

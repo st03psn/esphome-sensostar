@@ -15,9 +15,6 @@
 # ----- on_boot: gemeinsame Boot-Aktionen --------------------
 # WiFi- bzw. Ethernet-Module können weitere Aktionen anhängen.
 esphome:
-  platformio_options:
-    extra_scripts:
-      - pre:../../../scripts/git_version.py
   on_boot:
     priority: -100  # nach NVS-Restore ausführen
     then:
@@ -27,10 +24,10 @@ esphome:
       - lambda: |-
           // MQTT-Konfiguration aus NVS-Werten wiederherstellen
           std::string addr = id(broker_address).state;
-          uint16_t port = (uint16_t)atoi(id(mqtt_port).state.c_str());
-          if (!addr.empty() && port > 0 && port <= 65535) {
+          int port = atoi(id(mqtt_port).state.c_str());
+          if (!addr.empty() && port >= 1 && port <= 65535) {
             id(mqtt_broker).set_broker_address(addr.c_str());
-            id(mqtt_broker).set_broker_port(port);
+            id(mqtt_broker).set_broker_port((uint16_t) port);
             id(mqtt_broker).set_username(id(mqtt_user).state.c_str());
             id(mqtt_broker).set_password(id(mqtt_pwd).state.c_str());
             ESP_LOGI("mqtt", "MQTT config restored: %s:%d", addr.c_str(), port);
@@ -84,6 +81,9 @@ sensor:
   - platform: SensoStar_MBus
     energy:
       name: "${name_prefix}Energy"
+    cooling_energy:                      # nur bei kombinierten Wärme-/Kältezählern
+      name: "${name_prefix}Cooling Energy"
+      disabled_by_default: true
     volume:
       name: "${name_prefix}Volume"
     power:
@@ -119,8 +119,6 @@ sensor:
       name: "${name_prefix}Due Date Volume"
     operating_days:
       name: "${name_prefix}Operating Days"
-#    calculated_power:
-#      name: "${name_prefix}Calculated Power"
 
   - platform: adc
     pin: ${pin_adc_input}
@@ -131,8 +129,16 @@ sensor:
       - lambda: return x * 3.6;   # Vbat via Spannungsteiler 39k--o--15k
 
 # ----- Substitutions ----------------------------------------
+# git_version wird beim Build per Kommandozeile gesetzt, z. B.:
+#   esphome -s git_version "$(git describe --tags --always --dirty)" run <datei>.yaml
+# Ohne -s bleibt der Default "unknown".
+# (Das frühere PlatformIO-extra_script greift bei esp-idf nicht mehr,
+#  weil ESPHome esp-idf inzwischen nativ ohne PlatformIO baut.)
 substitutions:
-  api_key_display: !secret api_encryption_key
+  git_version: "unknown"
+  # Sperrfenster nach MQTT-(Re-)Connect, in dem leere MQTT-Zugangsdaten
+  # verworfen werden (ms). Siehe globals: mqtt_connect_ms.
+  mqtt_empty_lock_ms: "60000"
   # Präfix vor allen Entitätsnamen. In der Geräte-Datei überschreibbar, z. B. name_prefix: ""
   # (Home Assistant stellt den Gerätenamen ohnehin voran). Achtung: ändert die Entity-IDs.
   name_prefix: "SensoStar "
@@ -151,13 +157,9 @@ text_sensor:
     entity_category: diagnostic
     icon: mdi:git
     lambda: |-
-      #ifdef GIT_VERSION
-      return std::string(GIT_VERSION);
-      #else
-      return std::string("unknown");
-      #endif
+      return std::string("${git_version}");
     update_interval: 3600s
-    
+
   - platform: SensoStar_MBus
     status:
       name: "${name_prefix}Status"
@@ -243,13 +245,30 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  # Zeitpunkt (millis) des letzten MQTT-Connects. Manche Broker
+  # (z. B. ioBroker mit "Eigene States beim Verbinden publizieren")
+  # schicken nach dem Connect alte, teils leere States an die
+  # Command-Topics zurueck. Leere Werte fuer Adresse/Port/User
+  # werden deshalb in den ersten ${mqtt_empty_lock_ms} ms nach jedem
+  # (Re-)Connect ignoriert. Bei 0 gilt das Fenster auch fuer die erste
+  # Minute nach dem Boot.
+  - id: mqtt_connect_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
 # ----- MQTT -------------------------------------------------
 mqtt:
   enable_on_boot: false
   broker: ""
   id: mqtt_broker
+  # unique_id mit MAC-Adresse. Der Default "legacy" ist bei allen Modulen
+  # gleich, Home Assistant verwirft dann die Sensoren ab dem zweiten Modul.
+  discovery_unique_id_generator: mac
   username: ""
   password: ""
+  on_connect:
+    - lambda: 'id(mqtt_connect_ms) = millis();'
 
 text:
   - platform: template
@@ -257,11 +276,28 @@ text:
     name: "1. MQTT address"
     id: "broker_address"
     icon: "mdi:text"
-    optimistic: true
     internal: false
     entity_category: config
     #initial_value: ""
     restore_value: true
+    set_action:
+      # Leere Werte kurz nach (Re-)Connect verwerfen, siehe Kommentar bei globals.
+      - lambda: |-
+          std::string old = id(broker_address).state;
+          if (x.empty() && !old.empty() &&
+              millis() - id(mqtt_connect_ms) < ${mqtt_empty_lock_ms}) {
+            ESP_LOGW("mqtt", "MQTT address: leerer Wert kurz nach MQTT-Connect ignoriert");
+            // TemplateText speichert x direkt nach dieser Aktion ins NVS.
+            // Deshalb den alten Wert danach erneut setzen: speichert ihn
+            // zurueck und meldet ihn per MQTT an den Broker.
+            App.scheduler.set_timeout(nullptr, "restore_broker_address", 0, [old]() {
+              auto call = id(broker_address).make_call();
+              call.set_value(old);
+              call.perform();
+            });
+            return;
+          }
+          id(broker_address).publish_state(x);
     on_value:
       then:
         - logger.log:
@@ -276,22 +312,39 @@ text:
     name: "2. MQTT Port"
     id: "mqtt_port"
     icon: "mdi:text"
-    optimistic: true
     internal: false
     entity_category: config
     initial_value: "1883"
     restore_value: true
+    set_action:
+      # Leere Werte kurz nach (Re-)Connect verwerfen, siehe Kommentar bei globals.
+      - lambda: |-
+          std::string old = id(mqtt_port).state;
+          if (x.empty() && !old.empty() &&
+              millis() - id(mqtt_connect_ms) < ${mqtt_empty_lock_ms}) {
+            ESP_LOGW("mqtt", "MQTT Port: leerer Wert kurz nach MQTT-Connect ignoriert");
+            // TemplateText speichert x direkt nach dieser Aktion ins NVS.
+            // Deshalb den alten Wert danach erneut setzen: speichert ihn
+            // zurueck und meldet ihn per MQTT an den Broker.
+            App.scheduler.set_timeout(nullptr, "restore_mqtt_port", 0, [old]() {
+              auto call = id(mqtt_port).make_call();
+              call.set_value(old);
+              call.perform();
+            });
+            return;
+          }
+          id(mqtt_port).publish_state(x);
     on_value:
       then:
         - logger.log:
             format: "%s"
             args: ["x.c_str()"]
         - lambda: |-
-            uint16_t port = (uint16_t) atoi(x.c_str());
+            int port = atoi(x.c_str());
             if (port < 1 || port > 65535) {
               ESP_LOGW("mqtt", "Invalid port %d, ignoring", port);
             } else {
-              id(mqtt_broker).set_broker_port(port);
+              id(mqtt_broker).set_broker_port((uint16_t) port);
               ESP_LOGI("mqtt", "MQTT Port set to %d", port);
             }
 
@@ -300,11 +353,28 @@ text:
     name: "3. MQTT Username"
     id: "mqtt_user"
     icon: "mdi:text"
-    optimistic: true
     internal: false
     entity_category: config
     #initial_value: ""
     restore_value: true
+    set_action:
+      # Leere Werte kurz nach (Re-)Connect verwerfen, siehe Kommentar bei globals.
+      - lambda: |-
+          std::string old = id(mqtt_user).state;
+          if (x.empty() && !old.empty() &&
+              millis() - id(mqtt_connect_ms) < ${mqtt_empty_lock_ms}) {
+            ESP_LOGW("mqtt", "MQTT Username: leerer Wert kurz nach MQTT-Connect ignoriert");
+            // TemplateText speichert x direkt nach dieser Aktion ins NVS.
+            // Deshalb den alten Wert danach erneut setzen: speichert ihn
+            // zurueck und meldet ihn per MQTT an den Broker.
+            App.scheduler.set_timeout(nullptr, "restore_mqtt_user", 0, [old]() {
+              auto call = id(mqtt_user).make_call();
+              call.set_value(old);
+              call.perform();
+            });
+            return;
+          }
+          id(mqtt_user).publish_state(x);
     on_value:
       then:
         - logger.log:
@@ -319,19 +389,17 @@ text:
     name: "4. MQTT Password"
     id: "mqtt_pwd"
     icon: "mdi:text"
-    optimistic: true
-    internal: false
+    # internal: Passwort nicht per MQTT oder Home-Assistant-API ausgeben.
+    # Im Web-UI bleibt es dank web_server include_internal einstellbar.
+    internal: true
     entity_category: config
-    #initial_value: ""
     restore_value: true
+    optimistic: true
     on_value:
       then:
-        - logger.log:
-            format: "%s"
-            args: ["x.c_str()"]
         - lambda: |-
             id(mqtt_broker).set_password(x.c_str());
-            ESP_LOGI("mqtt", "MQTT password set to %s", x.c_str());
+            ESP_LOGI("mqtt", "MQTT password updated");
 
 switch:
   - platform: template
@@ -350,7 +418,7 @@ switch:
     turn_on_action:
       - lambda: |-
           std::string addr = id(broker_address).state;
-          uint16_t port = (uint16_t)atoi(id(mqtt_port).state.c_str());
+          int port = atoi(id(mqtt_port).state.c_str());
 
           if (addr.empty()) {
             ESP_LOGW("mqtt", "Cannot enable MQTT: broker address is empty");
@@ -365,7 +433,7 @@ switch:
 
           ESP_LOGI("mqtt", "MQTT enabled on %s:%d", addr.c_str(), port);
           id(mqtt_broker).set_broker_address(addr.c_str());
-          id(mqtt_broker).set_broker_port(port);
+          id(mqtt_broker).set_broker_port((uint16_t) port);
           id(mqtt_broker).set_username(id(mqtt_user).state.c_str());
           id(mqtt_broker).set_password(id(mqtt_pwd).state.c_str());
           App.scheduler.set_timeout(nullptr, "mqtt_enable", 1000, []() {

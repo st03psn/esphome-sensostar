@@ -4,8 +4,7 @@
 # ============================================================
 
 wifi:
-  # ssid: !secret wifi_ssid
-  # password: !secret wifi_password
+  # Zugangsdaten per Captive Portal (AP "Sensostar")
   power_save_mode: NONE
   ap:
     ssid: "Sensostar"
@@ -31,6 +30,7 @@ captive_portal:
 web_server:
   version: 3   # WiFi: alle 4 Sockets verfügbar
   port: 80
+  include_internal: true
 
 # ----- WiFi-spezifischer Sensor: Signalstärke ---------------
 sensor:
